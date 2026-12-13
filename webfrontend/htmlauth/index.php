@@ -1351,7 +1351,7 @@ if ($rb_s['dock_behaelter'] >= 0) { echo ' &middot; ' . rb_e(ro_t('TEXT.STAUBBEU
  * Einstellungen - und die ganze Prueflette blieb gruen, byteweise dieselbe
  * Ausgabe.
  *
- * Die Leiste steht deshalb ausgeschrieben (Hausstandard, CLAUDE.md
+ * Die Leiste steht deshalb ausgeschrieben (Hausstandard, Hausregeln
  * Abschnitt 9), UND der Reiter Test misst die Kongruenz aller drei Stellen
  * selbst nach (ro_reiterlage). Zwei zu vergleichen genuegt nicht.
  *
@@ -2085,7 +2085,7 @@ $rb_bs_seiten = array(
 </div>
 
 <div class="sm-step"><b><?= rb_e(sprintf(ro_t('LOX.SCHRITT_N'), ++$rb_schritt, ro_t('LOX.S7_TITEL'))) ?></b><br>
-<?php if (!empty($rb_cfg['endpunkt_ein'])) { ?><?= ro_t('LOX.SCHRITT5_TEXT') ?>
+<?php if (!empty($rb_cfg['endpunkt_ein'])) { ?><?= ro_t('LOX.SCHRITT5_TEXT') ?>&#32;
 <span class="sm-mono">http://<?= rb_e($rb_host) ?><?= rb_e(ro_endpunkt_pfad(array('json' => 1))) ?></span>
 <?php } else { ?><?= rb_e(ro_t('TEST.LESEZWEIG_AUS')) ?><?php } ?>
 </div>
