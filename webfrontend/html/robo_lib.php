@@ -47,6 +47,7 @@ require_once __DIR__ . '/sprachausgabe.php';
 require_once __DIR__ . '/meldung.php';     // Statusmeldungen an SignalBot (seit 1.1.46)
 /* 1.1.39: das gemeinsame Sicherungsmodul (Abschrift der Stammfassung Werkzeuge/gemeinsam/sicherung.php). */
 require_once __DIR__ . '/sicherung.php';
+require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 1.1.46, Regeln/07)
 require_once __DIR__ . '/uhrabgleich.php';   // gemeinsames Uhrmodul (Frage 95), Abschrift von Werkzeuge/gemeinsam/uhrabgleich.php
 
@@ -258,6 +259,7 @@ function ro_vorgaben()
     'notify' => array(),
     'tts' => array(),
     'meldung' => meld_vorgaben(ro_meld_anlaesse(), ro_meld_haken_vorgabe()),     // 1.1.46: Meldungen an SignalBot, ab Werk aus
+    'schaubild' => schaubild_vorgaben(),
     'aktionstoken' => '',        // schuetzt ?cmd= (unangemeldeter Endpunkt)
     'endpunkt_ein' => 0,         // Gruppe 28 (1.1.23, E-E12): HTTP-Lesezweig fuer Loxone; Neuinstallation aus, Update an (ro_config())
     'auto' => ro_auto_vorgaben(), // 1.1.31: "Automatisch saugen, wenn alle weg sind" - ab Werk fuer keinen Roboter an
@@ -3323,7 +3325,7 @@ function ro_spaet_schluessel()
 {
     /* 1.1.31: auto (fehlt -> Vorgabe: fuer keinen Roboter an). 1.1.33: ansage_regeln - bis 1.1.32 trug keine Sicherung
      * den Schluessel (er stand nicht in ro_vorgaben()); fehlt er, gelten die Regeln ab Werk, wie bisher nach dem Zurueckspielen. */
-    return array('befehle_mqtt_ein', 'befehle_mqtt_steuern', 'auto', 'ansage_regeln');
+    return array('befehle_mqtt_ein', 'befehle_mqtt_steuern', 'auto', 'ansage_regeln', 'schaubild');
 }
 
 /* ---------------- Sprachausgabe ----------------
@@ -3580,17 +3582,8 @@ function ro_ansage_senden($jetzt = null)
 function ro_tts($cfg = null)
 {
     if ($cfg === null) { $cfg = ro_config(); }
-    return $cfg['tts'];
-}
-
-/**
- * Eine Ansage sprechen (Cron: ro_events_check()). Rueckgabe wie bis 1.1.14: gesendet? Ins Protokoll
- * nur die Kurzform ansage_kurz() (Art, Stand, Zeichenzahl, HTTP-Code, Kennung). Keine Wiederholung,
- * kein Wechsel auf einen anderen Lautsprecher.
- */
-function ro_say($text)
-{
-    return ro_ansage_legen(array(array('schluessel' => 'satz', 'text' => (string) $text, 'sperre_min' => 0))) === 'gestartet';     // 1.1.27: nur noch aus dem Reiter Test
+    list($t) = ansage_unbekannte_verwerfen(is_array($cfg['tts']) ? $cfg['tts'] : array());
+    return ansage_block_oder_aus($t + array('mode' => 'musicserver'), array_merge(array('aus'), ro_tts_wege()));
 }
 
 /**
@@ -4182,7 +4175,7 @@ function ro_vo_vorlage($dev = 1) {
  *      geaenderten Roboteradresse bis zu cache_sec Sekunden den Zustand des
  *      alten Geraets, mit dessen Namen.
  */
-function ro_config_speichern($cfg, $lade_behalten = true)
+function ro_config_speichern($cfg, $lade_behalten = true, $leeren = true)
 {
     $p = ro_paths();
     /* 1.1.46 (Lade-Beanstandungen, Regeln/05, Entscheidung des Hausherrn "Dateiwert behalten"): ein beim Laden
@@ -4248,7 +4241,7 @@ function ro_config_speichern($cfg, $lade_behalten = true)
     } elseif (is_file(ro_tmpdir() . '/last_zweitschrift.txt')) {
         @unlink(ro_tmpdir() . '/last_zweitschrift.txt');
     }
-    ro_cache_leeren();
+    if ($leeren) { ro_cache_leeren(); }
     return true;
 }
 
@@ -4282,12 +4275,20 @@ function ro_lade_b($maskiert = true)
     return $b;
 }
 
+/** Der verwendete Stand mit dem Sprachblock, wie er im Betrieb gilt (ein ungueltiger als 'aus'). */
+function ro_lade_verwendet($cfg = null)
+{
+    if (!is_array($cfg)) { $cfg = ro_config(false); }
+    if (is_array($cfg) && array_key_exists('tts', $cfg)) { $cfg['tts'] = ro_tts($cfg); }
+    return $cfg;
+}
+
 /** Die Lade-Beanstandungen: rohe Dateiwerte gegen den verwendeten Stand ($cfg, sonst ro_config(false)). */
 function ro_lade_beanstandungen($cfg = null, $maskiert = true)
 {
     $d = ro_lade_roh();
     if ($d === null) { return array(); }
-    return sicherung_lade_beanstandungen(ro_lade_b($maskiert), $d, is_array($cfg) ? $cfg : ro_config(false));
+    return sicherung_lade_beanstandungen(ro_lade_b($maskiert), $d, ro_lade_verwendet($cfg));
 }
 
 /** Vor dem Schreiben: jedes beanstandete Feld, das $cfg nicht geaendert hat, bekommt seinen Dateiwert zurueck. */
@@ -4295,7 +4296,7 @@ function ro_lade_behalten(array $cfg)
 {
     $d = ro_lade_roh();
     if ($d === null) { return $cfg; }
-    $v = ro_config(false);
+    $v = ro_lade_verwendet();
     list($cfg, ) = sicherung_lade_behalten($cfg, $d, $v, sicherung_lade_beanstandungen(ro_lade_b(false), $d, $v));
     return $cfg;
 }
@@ -4307,7 +4308,7 @@ function ro_lade_unveraendert(array $cfg)
     $d = ro_lade_roh();
     if ($d === null) { return array(); }
     $aus = array();
-    foreach (sicherung_lade_beanstandungen(ro_lade_b(false), $d, ro_config(false)) as $x) {
+    foreach (sicherung_lade_beanstandungen(ro_lade_b(false), $d, ro_lade_verwendet()) as $x) {
         if (!isset($x['pfad']) || !is_array($x['pfad']) || !isset($x['pfad'][0])) { continue; }
         $k = (string) $x['pfad'][0];
         if (array_key_exists($k, $cfg) && array_key_exists($k, $d) && sicherung_lade_gleich_tief($cfg[$k], $d[$k])) {
@@ -4500,6 +4501,7 @@ function ro_wert_pruefen($schluessel, $wert)
         $f = meld_block_pruefen($wert, ro_meld_anlaesse());
         return $f ? meld_beanstandung_text($f[0], ro_meld_k()) : '';
     }
+    if ($schluessel === 'schaubild') { return schaubild_block_ok($wert) ? '' : ro_t('GRUND.LISTE'); }
     /* C7 (Durchgang 01.10.2026, Bauart E): ERST der Typ, dann das Muster.
      * Bis 1.1.11 wurde vor jedem Muster mit (string) oder (int) umgewandelt -
      * eine Liste wurde zu "Array" oder 1, und 7 von 9 kaputten Sicherungen
@@ -4667,6 +4669,7 @@ function ro_sicherung_beschreibung()
             'wandeln' => 'ro_sicherung_roboter_klein'),
         'notify' => sicherung_block(array('audio', 'push', 'fertig', 'fehler', 'material', 'ereignis', 'automatik')),
         'meldung' => meld_sicherung_knoten(ro_meld_anlaesse(), ro_meld_k()),     // 1.1.46
+        'schaubild' => schaubild_sicherung_knoten(array('t' => 'ro_t')),
         'tts' => sicherung_block($tts_s, $tts_knoten) + array(
             'sichern' => 'ansage_sicherung_bereinigen',
             'pruefen' => function ($w, $k = '', $neu = null, $roh = null) {
@@ -5213,6 +5216,9 @@ function ro_selbsttest($opt = array())
     } else {
         $add('PRUEF.EREIGNISSE', 0, ro_t('PRUEF.EREIGNISSE_NEIN'));
     }
+
+    list($sb_ok, $sb_satz) = schaubild_pruefzeile(require dirname(ro_oberflaeche_datei()) . '/schaubild_linie.php');
+    $add('SCHAUBILD.PRUEFUNG', $sb_ok ? 1 : 0, $sb_satz);
 
     /* Passen Leiste, Bereiche und Positivliste zusammen? (siehe ro_reiterlage) */
     $rl = ro_reiterlage();

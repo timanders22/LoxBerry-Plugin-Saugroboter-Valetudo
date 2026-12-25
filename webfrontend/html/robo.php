@@ -59,7 +59,10 @@
  * ==================================================================
  */
 
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen();
 require_once __DIR__ . '/robo_lib.php';
+schaubild_band_http('cmd', array('dev', 'p'));
 
 /* DIESER ENDPUNKT LEGT NICHTS AN - UND ZWAR AUF JEDEM WEG.
  *
@@ -111,8 +114,8 @@ function ro_token_lage() {
     $cfg = ro_config(false);
     $soll = isset($cfg['aktionstoken']) ? (string) $cfg['aktionstoken'] : '';
     if ($soll === '') { return -1; }
-    return hash_equals($soll, isset($_GET['token']) && is_string($_GET['token'])
-        ? (string) $_GET['token'] : '') ? 1 : 0;
+    return schaubild_band_frei(hash_equals($soll, isset($_GET['token']) && is_string($_GET['token'])
+        ? (string) $_GET['token'] : '')) ? 1 : 0;
 }
 function ro_token_ok() { return ro_token_lage() === 1; }
 

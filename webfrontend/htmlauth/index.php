@@ -35,6 +35,11 @@
  * ==================================================================
  */
 
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen(array('auto_ein' => 1, 'auto_raeume' => 1, 'cloud_index' => 1, 'r_ip' => 1, 'r_name' => 1, 'r_nr' => 1,
+    'r_pass' => 1, 'r_pass_loeschen' => 1, 'r_port' => 1, 'r_token' => 1, 'r_token_loeschen' => 1, 'r_typ' => 1, 'r_user' => 1,
+    'tts_ziel_art' => 1, 'tts_ziel_ein' => 1, 'tts_ziel_laut' => 1, 'tts_ziel_loeschen' => 1, 'tts_ziel_sprache' => 1,
+    'tts_ziel_wo' => 1));
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 
 /* ---------- 1. Bibliothek ----------
@@ -335,7 +340,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
  * miteinander. Bis 1.1.3 stand derselbe Satz hier, und die Pruefung gab es
  * nicht - nachgewiesen durch Rueckbau am 04.09.2026.
  */
-$rb_reiterliste = array('tab-settings', 'tab-mqtt', 'tab-loxone', 'tab-test', 'tab-log');
+$rb_reiterliste = array('tab-settings', 'tab-schaubild', 'tab-mqtt', 'tab-loxone', 'tab-test', 'tab-log');
 $rb_tab = 'tab-settings';
 if (isset($_POST['activetab']) && is_string($_POST['activetab'])
     && in_array((string) $_POST['activetab'], $rb_reiterliste, true)) {
@@ -351,6 +356,15 @@ if (isset($_POST['activetab']) && is_string($_POST['activetab'])
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && $rb_fehler) {
     rb_umleiten($rb_tab, array('fehler' => $rb_fehler));
 }
+/* Schaubild (schaubild.php, schaubild_linie.php), vor der Einmalmeldung. */
+$rb_sb = require __DIR__ . '/schaubild_linie.php';
+$rb_sb_felder = rb_fmt() . '<input data-role="none" type="hidden" name="activetab" value="tab-schaubild">';
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') { schaubild_abruf($rb_sb, $rb_sb_felder); }
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'schaubild') {
+    list($rb_sb_ok, $rb_sb_satz) = schaubild_absenden($rb_sb, $_POST);
+    rb_umleiten('tab-schaubild', array($rb_sb_ok ? 'meldungen' : 'fehler' => array(rb_e($rb_sb_satz))));
+}
+
 /* U1: beim GET die Einmalmeldung des vorigen POST lesen (und loeschen). */
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     $rb_flash = rb_flash_lesen();
@@ -478,7 +492,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && sicherung_lade_eingang($_POST) !== 
         $rb_fehler[] = rb_e(sicherung_t('K_LADE_HAKEN_FEHLT', $rb_lb));
     } else {
         $rb_laded = ro_lade_roh();
-        $rb_lv = ro_config(false);
+        $rb_lv = ro_lade_verwendet();
         $rb_un = array();
         if ($rb_laded !== null) {
             list($rb_lneu, $rb_un) = sicherung_lade_uebernehmen_stand($rb_laded, $rb_lv, sicherung_lade_beanstandungen($rb_lb, $rb_laded, $rb_lv));
@@ -1196,7 +1210,14 @@ if ($rb_frame) {
 /* --- Einheitliches Kachel-Raster (Standard aller Plugins) --- */
 .sm-h3 { color: #4f7d17; font-size: 1.0em; font-weight: 700; margin: 16px 0 2px; }
 .sm-knopfreihe { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0 4px; align-items: stretch; }
-.sm-knopfreihe form { margin: 0; display: flex; }
+.sm-knopfreihe form { margin: 0; display: flex; flex-wrap: wrap; gap: 10px; max-width: 100%; }
+.sm-knopfreihe form > label, .sm-knopfreihe form > input { align-self: center; }
+@media (max-width: 640px) {
+    .sm-wrap .sm-knopfreihe .sm-btn, .sm-wrap a.sm-btn, .sm-wrap button.sm-btn { min-width: 0; max-width: 100%; box-sizing: border-box; white-space: normal; flex-shrink: 1; }
+    .sm-wrap select[data-role], .sm-wrap textarea[data-role], .sm-wrap input[data-role] { max-width: 100%; box-sizing: border-box; }
+    .sm-wrap label { white-space: normal; }
+    .sm-wrap code, .sm-wrap .sm-mono { overflow-wrap: anywhere; }
+}
 .sm-legende { display: flex; flex-wrap: wrap; gap: 14px; margin: 10px 0 2px; font-size: 0.86em; color: #555; }
 .sm-legende span { display: inline-flex; align-items: center; gap: 6px; }
 .sm-punkt { width: 13px; height: 13px; border-radius: 3px; display: inline-block; }
@@ -1363,6 +1384,8 @@ if ($rb_s['dock_behaelter'] >= 0) { echo ' &middot; ' . rb_e(ro_t('TEXT.STAUBBEU
 <div class="sm-tabs">
     <a data-role="none" class="sm-tab<?= $rb_tab === 'tab-settings' ? ' sm-active' : '' ?>" data-pane="tab-settings"
        href="index.php?form=settings"><?= rb_e(ro_t('REITER.EINSTELLUNGEN')) ?></a>
+    <a data-role="none" class="sm-tab<?= $rb_tab === 'tab-schaubild' ? ' sm-active' : '' ?>" data-pane="tab-schaubild"
+       href="index.php?form=schaubild"><?= rb_e(ro_t('SCHAUBILD.REITER')) ?></a>
     <a data-role="none" class="sm-tab<?= $rb_tab === 'tab-mqtt' ? ' sm-active' : '' ?>" data-pane="tab-mqtt"
        href="index.php?form=mqtt"><?= rb_e(ro_t('REITER.MQTT')) ?></a>
     <a data-role="none" class="sm-tab<?= $rb_tab === 'tab-loxone' ? ' sm-active' : '' ?>" data-pane="tab-loxone"
@@ -1741,6 +1764,12 @@ if ($rb_sich_warn) { ?>
     <button data-role="none" class="sm-btn sm-b-aktion" type="submit" name="ro_zurueck" value="1"><?= rb_e(ro_t('KNOPF.ZURUECK')) ?></button>
   </form>
 </div>
+</div>
+
+<!-- ================= Schaubild ================= -->
+<div class="sm-pane<?= $rb_tab === 'tab-schaubild' ? ' sm-active' : '' ?>" id="tab-schaubild">
+<h2><?= rb_e(ro_t('SCHAUBILD.REITER')) ?></h2>
+<?= schaubild_reiter_html($rb_sb, $rb_sb_felder) ?>
 </div>
 
 <!-- ================= MQTT ================= -->
@@ -2445,5 +2474,6 @@ function rbNameKopieren(k) {
     return false;
 }
 </script>
+<script src="beschriftung.js?v=<?= (int) @filemtime(__DIR__ . '/beschriftung.js') ?>" defer></script>
 <?php
 if ($rb_frame) { LBWeb::lbfooter(); } else { echo '</body></html>'; }
