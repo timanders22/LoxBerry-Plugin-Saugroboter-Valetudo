@@ -1,51 +1,39 @@
 #!/usr/bin/env php
 <?php
-/**
- * Saugroboter (Valetudo) - Anschluss an den LoxBerry-Healthcheck (Gruppe 28, 1.1.23, V5; Entwurf 3.5, E-E13;
- * Bauart Docker NG 1.3.20 / Spotpreis aWATTar 1.2.39)
- *
- * LoxBerry ruft eine ausfuehrbare Datei bin/healthcheck des Plugins direkt und als Benutzer loxberry auf - einmal mit
- * 'title', einmal mit 'check' (Regeln/02). Antwort: JSON mit desc, status, result, logfile; Status 3 Fehler, 4 Warnung,
- * 5 in Ordnung, 6 Hinweis.
- *
- * NUR AUS DATEIEN (Pruefbericht V5: nicht aus ro_selbsttest()): lauf.json, state_N.json, zustand.json der
- * Befehlsbruecke, Konfigurationslage. Kein Abruf beim Roboter, keine Xiaomi-Sitzung, kein Broker, nichts angelegt
- * (ro_config_erzeugen_erlauben(false)). Die Stufen rechnet ro_gesundheit().
- */
-
+/* Einstieg fuer den LoxBerry-Healthcheck, in allen Linien byte-gleich (Stamm: Werkzeuge/gemeinsam/healthcheck).
+ * Linieneigen ist nur gesund_linie.php daneben; alles Weitere steht in gesund.php. */
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 ini_set('display_errors', '0');
+ini_set('log_errors', '0');
+ob_start();
 
-$ro_was = isset($argv[1]) ? strtolower((string) $argv[1]) : 'check';
-if ($ro_was === 'title') {
-    echo "Saugroboter\n";
+$gesund_plugin = basename(__DIR__);
+$gesund_wurzel = basename(dirname(__DIR__)) === 'plugins' ? dirname(dirname(dirname(__DIR__))) : '';
+$gesund_modul = '';
+foreach ($gesund_wurzel !== ''
+        ? array($gesund_wurzel . '/webfrontend/html/plugins/' . $gesund_plugin,
+                $gesund_wurzel . '/webfrontend/htmlauth/plugins/' . $gesund_plugin, __DIR__)
+        : array(dirname(__DIR__) . '/webfrontend/html', dirname(__DIR__) . '/webfrontend/htmlauth', __DIR__) as $gesund_ort) {
+    if (is_file($gesund_ort . '/gesund.php')) {
+        $gesund_modul = $gesund_ort . '/gesund.php';
+        break;
+    }
+}
+if ($gesund_modul === '') {
+    $gesund_marke = $gesund_wurzel . '/data/plugins/' . $gesund_plugin . '.upgrade_laeuft';
+    $gesund_seit = $gesund_wurzel !== '' && is_file($gesund_marke) ? trim((string) file_get_contents($gesund_marke)) : '';
+    $gesund_seit = preg_match('/^[0-9]{1,12}\z/', $gesund_seit) ? time() - (int) $gesund_seit : -1;
+    $gesund_update = $gesund_seit >= 0 && $gesund_seit < 3600;
+    ob_end_clean();
+    echo json_encode(array('desc' => $gesund_plugin, 'status' => $gesund_update ? 6 : 3, 'result' => $gesund_update
+        ? 'Das Plugin wird gerade aktualisiert. / The plugin is being updated.'
+        : $gesund_plugin . ': Das Plugin ist unvollständig installiert (gesund.php fehlt). / The plugin is not completely installed.'), JSON_UNESCAPED_UNICODE) . "\n";
     exit(0);
 }
+require_once $gesund_modul;
 
-// Installiert liegen bin/ und webfrontend/html/ in getrennten Baeumen, im ausgepackten Archiv nebeneinander - wie
-// bin/cron.php sagt es der Ablageort selbst.
-if (basename(dirname(__DIR__)) === 'plugins' && basename(dirname(dirname(__DIR__))) === 'bin') {
-    $ro_lib = dirname(dirname(dirname(__DIR__))) . '/webfrontend/html/plugins/' . basename(__DIR__) . '/robo_lib.php';
-} else {
-    $ro_lib = dirname(__DIR__) . '/webfrontend/html/robo_lib.php';
+$gesund = gesund_beginn(__DIR__, isset($argv[1]) ? (string) $argv[1] : 'check');
+foreach ($gesund['laden'] as $gesund_datei) {
+    require_once $gesund_datei;
 }
-if (!is_file($ro_lib)) {
-    echo json_encode(array(
-        'desc'   => 'Saugroboter',
-        'status' => 3,
-        'result' => 'Die Bibliothek robo_lib.php wurde nicht gefunden - das Plugin ist unvollstaendig installiert.',
-    )) . "\n";
-    exit(0);
-}
-require_once $ro_lib;
-ro_config_erzeugen_erlauben(false);
-
-list($ro_status, $ro_text) = ro_gesundheit();
-
-echo json_encode(array(
-    'desc'    => 'Saugroboter',
-    'status'  => (int) $ro_status,
-    'result'  => (string) $ro_text,
-    'logfile' => ro_paths()['log'],
-), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n";
-exit(0);
+gesund_ende($gesund);

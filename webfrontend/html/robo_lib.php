@@ -50,6 +50,7 @@ require_once __DIR__ . '/sicherung.php';
 require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 1.1.46, Regeln/07)
 require_once __DIR__ . '/uhrabgleich.php';   // gemeinsames Uhrmodul (Frage 95), Abschrift von Werkzeuge/gemeinsam/uhrabgleich.php
+require_once __DIR__ . '/gesund.php';
 
 
 /* Den LoxBerry-Wurzelordner ohne festen Systempfad bestimmen.
@@ -348,7 +349,7 @@ function ro_config($erzeugen = true) {
      */
     $lage = 'ok';
     $daten = null;
-    if ($roh === '' || $roh === '{}') {
+    if (in_array($roh, array('', '{}', '[]'), true)) {
         /* "{}" gilt ausdruecklich als LEER, nicht als gueltige Konfiguration.
          * json_decode('{}') liefert ein Feld und faellt deshalb nicht in den
          * kaputt-Zweig - ohne diese Zeile wuerde eine Anlage, deren
@@ -2960,36 +2961,10 @@ function ro_mqtt_v2_soll()
     return $aus;
 }
 
-/**
- * Nachtwelle N3 (1.1.25): die angehakten Datenpunkte aus config/system/subscriptions.json des MQTT-Gateways V2
- * (Subscriptions[].Id je Thema, Noncached; Form wie Govee gv_mqtt_v2_haken_lage(), MGiSmart mg_v2_abos()). Rein.
- * Rueckgabe array(Thema => Noncached bool), null = keine JSON-Daten. Ohne Liste in der Datei: leer (nichts angehakt).
- */
+/** Die angehakten Themen des MQTT-Gateways V2 (gesund.php): Thema => Noncached, null = nicht lesbar. */
 function ro_mqtt_v2_abos($daten)
 {
-    if (!is_array($daten)) { return null; }
-    $liste = array();
-    foreach (array('Subscriptions', 'subscriptions') as $s) {
-        if (isset($daten[$s]) && is_array($daten[$s])) { $liste = $daten[$s]; break; }
-    }
-    $abo = array();
-    foreach ($liste as $e) {
-        if (!is_array($e)) { continue; }
-        $id = '';
-        foreach (array('Id', 'id', 'Topic', 'topic') as $k) {
-            if (isset($e[$k]) && is_string($e[$k])) { $id = trim($e[$k]); break; }
-        }
-        if ($id === '') { continue; }
-        $nc = false;
-        foreach (array('Noncached', 'noncached') as $k) {
-            if (isset($e[$k]) && is_scalar($e[$k])) {
-                $nc = ($e[$k] === true || in_array(strtolower(trim((string) $e[$k])), array('1', 'true', 'yes', 'on'), true));
-                break;
-            }
-        }
-        $abo[$id] = !empty($abo[$id]) || $nc;
-    }
-    return $abo;
+    return gesund_abos($daten);
 }
 
 /**
@@ -3001,19 +2976,13 @@ function ro_mqtt_v2_abos($daten)
  */
 function ro_mqtt_v2_abgleich(array $soll, array $abo)
 {
-    $fehlt = array();
-    $ohne = array();
-    $zuviel = array();
-    $da = 0;
     $nc = 0;
-    foreach ($soll as $e) {
+    foreach ($soll as $i => $e) {
+        $soll[$i]['name'] = $e['thema'];
         if (!empty($e['noncached'])) { $nc++; }
-        if (!array_key_exists($e['thema'], $abo)) { $fehlt[] = $e['thema']; continue; }
-        $da++;
-        if (!empty($e['noncached']) && !$abo[$e['thema']]) { $ohne[] = $e['thema']; }
-        elseif (empty($e['noncached']) && $abo[$e['thema']]) { $zuviel[] = $e['thema']; }
     }
-    return array(!$fehlt && !$ohne && !$zuviel, $fehlt, $ohne, $da, count($soll), $nc, $zuviel);
+    list($ok, $fehlt, $ohne, $zuviel, $da, $n) = gesund_haken_abgleich($soll, $abo);
+    return array($ok === 1, $fehlt, $ohne, $da, $n, $nc, $zuviel);
 }
 
 /**
@@ -4101,9 +4070,8 @@ function ro_mqtt_gateway_info() {
     if ($p['lbhome'] === '') { return null; }
     $d = @json_decode((string) @file_get_contents($p['lbhome'] . '/config/system/general.json'), true);
     if (!is_array($d) || !isset($d['Mqtt']) || !is_array($d['Mqtt'])) { return null; }
-    $auto = isset($d['Mqtt']['Gatewayautostart']) ? $d['Mqtt']['Gatewayautostart'] : '';
     return array(
-        'autostart' => in_array((string) $auto, array('1', 'true'), true),
+        'autostart' => gesund_autostart(isset($d['Mqtt']['Gatewayautostart']) ? $d['Mqtt']['Gatewayautostart'] : null),
         'fassung'   => isset($d['Mqtt']['Gatewayversion']) ? (int) $d['Mqtt']['Gatewayversion'] : 0,
     );
 }
@@ -6773,55 +6741,49 @@ function ro_upgrade_marke_frisch()
     $roh = trim((string) @file_get_contents($m));
     if (preg_match('/^[0-9]{1,12}$/', $roh) !== 1) { return false; }
     $alter = time() - (int) $roh;
-    return $alter >= 0 && $alter < 3600;
+    return $alter >= -300 && $alter < 3600;
 }
 
-/**
- * V5 (Gruppe 28, E-E13): der Zustand fuer bin/healthcheck - NUR aus Dateien (lauf.json, state_N.json, zustand.json der
- * Bruecke, Konfigurationslage), kein Abruf beim Roboter, kein Broker, nichts angelegt. Stufen wie Regeln/03:
- * 3 Fehler, 4 Warnung, 6 Hinweis, 5 in Ordnung. Rueckgabe array(status, Text).
- */
-function ro_gesundheit()
+/** Die Fakten fuer den Healthcheck (gesund.php); schreibt nichts, legt auch den Zwischenordner unter /tmp nicht an. */
+function ro_gesund_lage()
 {
+    $p = ro_paths();
     $cfg = ro_config(false);
-    $warn = array(); $hinweis = array();
-    $lage = ro_cfg_lage();
-    $cz = ro_cfg_zustand();
-    if ($cz === 'kaputt' || $lage['fremd']) {
-        return array(3, ro_t('HEALTH.KONFIG'));
-    }
-    $alter = ro_lauf_alter();
-    if ($alter > 900) {
-        return array(3, sprintf(ro_t('HEALTH.LAUF_STEHT'), (int) round($alter / 60)));
-    }
-    if ($alter < 0) { $hinweis[] = ro_t('HEALTH.NOCH_KEIN_LAUF'); }
-    // Nachbau 27.10. (Minutenbudget): im letzten Lauf ausgelassene Roboter.
-    $ro_lv = ro_lauf_lesen();
-    if ($ro_lv['verspaetet']) { $warn[] = sprintf(ro_t('HEALTH.VERSPAETET'), implode(', ', $ro_lv['verspaetet']), RO_LAUF_FRIST); }
     $robots = ro_robots_aus($cfg);
-    $erreicht = 0;
+    $da = is_dir($p['tmp']);
+    $lauf = $da ? ro_lauf_lesen() : array('verspaetet' => array());
+    $alter = $da ? ro_lauf_alter() : -1;
+    /* /tmp ist nach einem Neustart leer: bis zum Ablauf der Frist gilt ohne Messung kein Roboter als stumm. */
+    $neu = gesund_laufzeit() >= 0 && gesund_laufzeit() < 900;
+    $fremd = ro_cfg_lage()['fremd'];
+    $b = array($fremd ? array(6, sprintf(ro_t('GESUND.FREMD'), gesund_aufzaehlung($fremd))) : null,
+        $robots ? gesund_b_alter('LAUF', $alter, 900) : gesund_b_einrichten(ro_t('GESUND.KEIN_ROBOTER')));
+    $fehlt = array(); $stumm = array(); $fehler = array(); $spaet = array(); $xiaomi = false; $erreicht = 0;
     foreach ($robots as $n => $r) {
-        $f = ro_tmpdir() . '/state_' . $n . '.json';
-        $st = is_file($f) ? json_decode((string) @file_get_contents($f), true) : null;
-        if ($r['typ'] === 'miot' && $r['token'] === '') { $warn[] = sprintf(ro_t('HEALTH.OHNE_TOKEN'), $n); }
-        if ($r['typ'] === 'miot' && !extension_loaded('openssl')) { $warn[] = sprintf(ro_t('HEALTH.OPENSSL'), $n); }
-        if (!is_array($st)) { continue; }
-        if (!empty($st['ok'])) {
-            $erreicht++;
-            if ((int) $st['code'] === 9) { $hinweis[] = sprintf(ro_t('HEALTH.FEHLER'), $n); }
-        } else {
-            $seit = isset($st['messung_ts']) && (int) $st['messung_ts'] > 0 ? time() - (int) $st['messung_ts'] : 99999;
-            if ($seit > 900) { $warn[] = sprintf(ro_t('HEALTH.NICHT_ERREICHT'), $n); }
+        $xiaomi = $xiaomi || $r['typ'] === 'miot';
+        if ($r['typ'] === 'miot' && $r['token'] === '') { $fehlt[] = ro_t('EINST.TOKEN') . ' – ' . $r['name']; continue; }
+        if (in_array($n, $lauf['verspaetet'], true)) { $spaet[] = $r['name']; }
+        $st = $da ? gesund_json($p['tmp'] . '/state_' . $n . '.json') : null;
+        if ($st === null || $alter < 0 || $alter > 900) { continue; }
+        $st += array('ok' => 0, 'messung_ts' => 0, 'grund' => '', 'code' => 0);
+        if (!empty($st['ok'])) { $erreicht++; }
+        if (time() - (int) $st['messung_ts'] <= 900) {
+            if ((int) $st['code'] === 9) { $fehler[] = $r['name']; }
+        } elseif ($st['grund'] === 'TOKEN' || strpos((string) $st['grund'], 'ANMELDUNG') === 0) {
+            $b[] = array(4, sprintf(ro_t($r['typ'] === 'miot' ? 'GESUND.TOKEN_FALSCH' : 'GESUND.KENNWORT'), $r['name']));
+        } elseif (!$neu) {
+            $stumm[] = $r['name'];
         }
     }
-    if (!empty($cfg['befehle_mqtt_ein']) && !empty($cfg['mqtt_enabled']) && $robots) {
-        list($bz) = ro_bruecke_zustand();
-        if ($bz === 0) { $warn[] = ro_t('HEALTH.BRUECKE'); }
-    }
-    if ($warn) { return array(4, implode(' ', $warn)); }
-    if (!$robots) { return array(6, ro_t('HEALTH.KEIN_ROBOTER')); }
-    if ($hinweis) { return array(6, implode(' ', $hinweis)); }
-    return array(5, sprintf(ro_t('HEALTH.OK'), $erreicht, count($robots), max(0, $alter)));
+    $b[] = gesund_b_fehlt($fehlt);
+    $b[] = $xiaomi && !extension_loaded('openssl') ? array(4, ro_t('GESUND.OPENSSL')) : null;
+    $b[] = gesund_b_stumm($stumm);
+    $b[] = $fehler ? array(6, sprintf(ro_t('GESUND.FEHLER'), gesund_aufzaehlung($fehler))) : null;
+    $b[] = $spaet ? array(6, sprintf(ro_t('GESUND.VERSPAETET'), gesund_aufzaehlung($spaet))) : null;
+    $mqtt = !empty($cfg['mqtt_enabled']);
+    return array('bereit' => (bool) $robots, 'befunde' => $b,
+        'gut' => gesund_gut('LAUF', $alter, sprintf(ro_t('GESUND.ERREICHBAR'), $erreicht, count($robots))),
+        'mqtt' => $mqtt ? 'udp' : '', 'haken' => $mqtt ? ro_mqtt_v2_soll() : null);
 }
 
 /* ==================================================================
