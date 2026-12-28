@@ -291,6 +291,11 @@ fi
 rm -f "/tmp/$PFOLDER"/state_*.json "/tmp/$PFOLDER"/caps_*.json \
       "/tmp/$PFOLDER"/segments_*.json "/tmp/$PFOLDER"/info_*.json 2>/dev/null
 
+# Die Merker der Ansage liegen im Datenordner; /tmp ueberlebt keinen Neustart.
+for F in "/tmp/$PFOLDER"/ansage_regeln.json "/tmp/$PFOLDER"/*_letzte.json; do
+    if [ -f "$F" ] && [ ! -e "$BASE/data/plugins/$PFOLDER/${F##*/}" ]; then mv "$F" "$BASE/data/plugins/$PFOLDER/" 2>/dev/null; fi
+done
+
 # Der Hinweis gehoert zu DIESER Fassung, nicht zu einer von vor drei
 # Schritten. Bis 1.1.3 stand hier unveraendert der Text von 1.1.0 und
 # forderte bei jedem Update zum Neuerzeugen der Vorlage auf.

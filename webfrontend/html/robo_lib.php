@@ -3354,8 +3354,8 @@ function ro_ziele_x2_post(array $werte)
 }
 
 /**
- * Kontext der gemeinsamen Sprachausgabe: Webport, Kopfzeile, Ordner fuer <art>_letzte.json (der
- * Zwischenordner - dort lagen schon alexa_letzte.json und google_letzte.json), Texte aus [ANSAGE].
+ * Kontext der gemeinsamen Sprachausgabe: Webport, Kopfzeile, Ordner fuer ansage_regeln.json und
+ * <art>_letzte.json (der Datenordner), Texte aus [ANSAGE].
  * Den Satz zur Kennung TTS_EINTRAG bringt das Modul seit 1.1.2 selbst mit; die eigene Umlenkung
  * (GRUND.TTS_EINTRAG) ist seit 1.1.17 gestrichen. 'werk': die Werksart dieser Linie ist der Music
  * Server (ro_config()) - ohne den Eintrag sagte die Seite "Ab Werk aus". ART_HINWEIS bleibt
@@ -3365,10 +3365,11 @@ function ro_ziele_x2_post(array $werte)
  */
 function ro_ansage_k()
 {
+    $d = ro_paths()['datadir'];
     return array(
         'port'   => ro_webport(),
         'kopf'   => array('User-Agent: LoxBerry Saugroboter'),
-        'ordner' => ro_tmpdir(),
+        'ordner' => @is_dir($d) ? $d : ro_tmpdir(),
         't'      => function ($s) { return ro_t($s); },
         'werk'   => 'musicserver',
         'schluessel' => array('ART_HINWEIS' => 'EINST.TTS_ART_HINWEIS'),
@@ -3404,19 +3405,12 @@ function ro_ansage_warte($fn)
 {
     $d = ro_paths()['datadir'];
     if (!is_dir($d)) { @mkdir($d, 0775, true); }
-    $f = $d . '/ansage_warte.json';
-    $h = @fopen($f, 'c+');
-    if ($h === false) { return null; }
-    if (!flock($h, LOCK_EX)) { fclose($h); return null; }
+    $h = meld_auf($d . '/ansage_warte.json');
+    if ($h === null) { return null; }
     $alt = json_decode((string) stream_get_contents($h), true);
     list($neu, $erg) = call_user_func($fn, is_array($alt) ? $alt : array());
-    rewind($h);
-    ftruncate($h, 0);
-    fwrite($h, (string) json_encode($neu));
-    fflush($h);
-    flock($h, LOCK_UN);
+    meld_fuellen($h, $neu);
     fclose($h);
-    @chmod($f, 0600);
     return $erg;
 }
 
@@ -3512,11 +3506,11 @@ function ro_ansage_direkt($text, array $e = array(), $tts = null)
  * Der Sender: eigene Sperre, nimmt die Warteliste und spricht nach den Regeln. "aus" und "kein Ziel eingerichtet" hinterlassen keine Zeile;
  * ein gescheitertes Ziel genau eine je Aenderung (ab Werk EIN darf kein Protokoll vollaufen). Text und Token stehen nie im Protokoll.
  */
-function ro_ansage_senden($jetzt = null)
+function ro_ansage_senden($jetzt = null, $noch = 20)
 {
     $d = ro_paths()['datadir'];
     if (!is_dir($d)) { @mkdir($d, 0775, true); }
-    $fh = @fopen($d . '/ansage_senden.lock', 'c');
+    $fh = @fopen(meld_ort($d . '/ansage_senden.lock'), 'c');
     if ($fh === false || !flock($fh, LOCK_EX | LOCK_NB)) { return 'laeuft'; }
     $erg = 'nichts';
     $l = ro_ansage_warte(function ($alt) { return array(array(), $alt); });
@@ -3525,6 +3519,7 @@ function ro_ansage_senden($jetzt = null)
     foreach (is_array($l) ? $l : array() as $e) {
         if (is_array($e) && isset($e['zeit']) && $jetzt - (int) $e['zeit'] <= RO_ANSAGE_HOECHSTALTER) { $frisch[] = $e; }
     }
+    $frisch = meld_ueberholt($frisch);
     if ($frisch) {
         $conf = ro_config();
         ro_ansage_token_pflegen($conf);
@@ -3538,12 +3533,14 @@ function ro_ansage_senden($jetzt = null)
             $lage = $a['r']['stand'] === 1 ? 'gesprochen' : ansage_kurz($a['r']);
             if ($a['r']['stand'] === 1 || (string) @file_get_contents($merk) !== $lage) { ro_log('Ansage: ' . ansage_regel_kurz($a)); }
             @file_put_contents($merk, $lage);
-        } elseif ($a['regel'] !== 'AUS' && $a['regel'] !== 'KEIN_ZIEL') {
+        } elseif (!in_array($a['regel'], array('AUS', 'KEIN_ZIEL', 'KEIN_TEXT'), true)) {     // KEIN_TEXT: alles war nur fuer SignalBot
             ro_log('Ansage entfaellt: ' . ansage_regel_kurz($a));
         }
     }
     flock($fh, LOCK_UN);
     fclose($fh);
+    // was waehrend des Sendens dazukam, traf auf die Sperre
+    if ($noch > 0 && ro_ansage_warte(function ($alt) { return array($alt, count($alt)); })) { ro_ansage_senden($jetzt, $noch - 1); }
     return $erg;
 }
 
@@ -3608,6 +3605,45 @@ function ro_meldeflags($dev = 1)
     );
 }
 
+/**
+ * Was je Roboter schon gemeldet ist: fehler (zuletzt gemessen: Stoerung), ereignisse (Kennungen der offenen), material (Tag),
+ * seit (Beginn je Anlass oder Kennung), still (Anlaesse und Kennungen, die noch auf keinem Weg hinausgingen). Mit dem Haken eines
+ * Anlasses faellt sein Merker.
+ * Im Datenordner, damit es Neustart und Update uebersteht. Ohne die Datei gelten die Merker der Vorfassung aus dem Zwischenordner.
+ */
+function ro_gemeldet_datei($n) { return ro_datadir() . '/gemeldet_' . (int) $n . '.json'; }
+
+function ro_gemeldet_lesen($n)
+{
+    $d = json_decode(meld_merker_lesen(ro_gemeldet_datei($n)), true);
+    if (!is_array($d)) {
+        $v = ro_tmpdir() . '/evm_' . (int) $n . '_';
+        $ev = json_decode((string) @file_get_contents(ro_tmpdir() . '/ev_' . (int) $n . '.json'), true);
+        $d = array('fehler' => is_array($ev) && isset($ev['code']) && (int) $ev['code'] === 9 ? 1 : 0, 'ereignisse' => array(),
+                   'material' => is_file(ro_tmpdir() . '/mat_' . (int) $n . '_' . date('Ymd')) ? date('Ymd') : '');
+        foreach (glob($v . '*') ?: array() as $g) { $d['ereignisse'][] = substr($g, strlen($v)); }
+    }
+    return array('fehler' => empty($d['fehler']) ? 0 : 1,
+                 'ereignisse' => array_values(array_filter(isset($d['ereignisse']) ? (array) $d['ereignisse'] : array(), 'is_string')),
+                 'material' => isset($d['material']) && is_string($d['material']) ? $d['material'] : '',
+                 'seit' => array_filter(isset($d['seit']) ? (array) $d['seit'] : array(), 'is_int'),
+                 'still' => array_values(array_filter(isset($d['still']) ? (array) $d['still'] : array(), 'is_string')));
+}
+
+/** Schreibt nur bei einer Aenderung; danach sind die Merker der Vorfassung weg. */
+function ro_gemeldet_schreiben($n, array $neu, array $alt)
+{
+    $f = ro_gemeldet_datei($n);
+    if ($neu === $alt && is_file($f)) { return; }
+    if (meld_merker_schreiben($f, (string) json_encode($neu)) !== 'daten') {
+        ro_log_if_changed('gemeldet_' . (int) $n, 'Merker der Meldungen nicht geschrieben: Rechte und Platz im Datenordner pruefen.');
+        return;
+    }
+    foreach (array_merge(glob(ro_tmpdir() . '/evm_' . (int) $n . '_*') ?: array(), glob(ro_tmpdir() . '/mat_' . (int) $n . '_*') ?: array()) as $g) { @unlink($g); }
+}
+
+function ro_ereignis_kennung(array $ev) { return substr(md5((string) $ev['id'] . '|' . $ev['typ']), 0, 12); }
+
 /** Cron: Ereignisse erkennen (fertig, Fehler, Material, Valetudo-Ereignis) und melden. */
 function ro_events_check($zustaende = null) {
     $cfg = ro_config();
@@ -3619,6 +3655,9 @@ function ro_events_check($zustaende = null) {
          * Code bleibt, wie ro_state() es mit last_N.json haelt. */
         if (!isset($st['ok']) || (int) $st['ok'] !== 1) { continue; }
         $prev = is_file($f) ? (json_decode((string) @file_get_contents($f), true) ?: array()) : array();
+        $gem_alt = ro_gemeldet_lesen($n);
+        $gem = $gem_alt;
+        foreach ($gem['seit'] as $x => $t) { $gem['seit'][$x] = min($t, time()); }     // Uhr zurueckgestellt
         /* Gesammelt, nicht ueberschrieben. Bis 1.0.14 schrieben Fertig,
          * Fehler und Material nacheinander DIESELBE Variable; fiel die
          * Wartungswarnung in derselben Minute an, in der eine Reinigung
@@ -3626,6 +3665,21 @@ function ro_events_check($zustaende = null) {
          * Gruppe 28 (1.1.23, S15): die Saetze kommen aus der Sprachdatei ([MELDUNG], de/en, mit Umlauten) - sie sind
          * zugleich Ansagetext; die Sprache der Ansage ist die der Oberflaeche (ro_sprache()). */
         $meldungen = array();
+        /* $s: Anlass oder Kennung, $stand wie bei meld_nachholen(), $seit: Beginn. Merkt sich, was besteht und auf keinem Weg gemeldet
+         * wurde; wahr, wenn es jetzt nachzuholen ist. */
+        $offen = function ($a, $s, $schluessel, $stand, $seit) use (&$gem, $gem_alt, $cfg) {
+            $will = ro_meld_will($a, $cfg);
+            $war = in_array($s, $gem_alt['still'], true);
+            $gem['still'] = array_values(array_diff($gem['still'], array($s)));
+            if ($stand > 0 && !$will && ($war || empty($cfg['notify']['audio']) || !ansage_gesprochen($schluessel, $seit, ro_tts($cfg), ro_ansage_k()))) { $gem['still'][] = $s; }
+            return $stand === 1 && $will && $war;
+        };
+        /* Rueckgabe: womit der Eintrag jetzt noch einmal zu legen ist, null = gar nicht. */
+        $nachtrag = function ($a, $stand, $seit) use (&$gem, $offen, $n) {
+            $jetzt = $offen($a, $a, $a . '|' . $n, $stand, $seit);
+            $weg = ro_meld_nachholen($a . '|' . $n, in_array($a, $gem['still'], true) ? 0 : ($jetzt ? 2 : $stand), time());
+            return $jetzt ? array() : ($weg !== '' ? array('weg' => $weg) : null);
+        };
         // Reinigung beendet
         if (!empty($cfg['notify']['fertig']) && ro_reinigung_lief($prev) && ro_reinigung_beendet($st['code'])) {
             /* Gruppe 2 (1.1.22, -1-Regel): ohne Reinigungsbilanz vom Geraet (-1, beim T12 immer) nur "ist fertig." */
@@ -3636,40 +3690,65 @@ function ro_events_check($zustaende = null) {
                           (int) $st['dauer']);
         }
         // Fehler
-        if (!empty($cfg['notify']['fehler']) && $st['code'] === 9 && (!isset($prev['code']) || (int) $prev['code'] !== 9)) {
-            $meldungen['fehler'] = $st['fehlertext'] !== ''
-                ? sprintf(ro_t('MELDUNG.FEHLER_MIT'), $st['name'], $st['fehlertext'])
-                : sprintf(ro_t('MELDUNG.FEHLER'), $st['name']);
+        $gem['fehler'] = (int) $st['code'] === 9 && !empty($cfg['notify']['fehler']) ? 1 : 0;
+        $ro_legen = array();
+        $stoertext = $st['fehlertext'] !== ''
+            ? sprintf(ro_t('MELDUNG.FEHLER_MIT'), $st['name'], $st['fehlertext'])
+            : sprintf(ro_t('MELDUNG.FEHLER'), $st['name']);
+        $lage = !$gem['fehler'] ? 0 : ($gem_alt['fehler'] ? 1 : 2);
+        if ($lage === 2) { $meldungen['fehler'] = $stoertext; $gem['seit']['fehler'] = time(); }
+        $nach = $nachtrag('fehler', $lage, isset($gem['seit']['fehler']) ? $gem['seit']['fehler'] : 0);
+        if ($nach !== null) { $ro_legen[] = array('schluessel' => 'fehler|' . $n, 'text' => $stoertext) + $nach; }
+        // Valetudo-Ereignis (hoechstens einmal je Ereignis); der Merker faellt erst, wenn eine gelesene Liste es nicht mehr fuehrt.
+        if (!empty($st['evlesbar']) && isset($st['evoffen']) && is_array($st['evoffen'])) {
+            $gem['ereignisse'] = array_values(array_intersect($gem['ereignisse'], array_map('ro_ereignis_kennung', $st['evoffen'])));
         }
-        // Valetudo-Ereignis (hoechstens einmal je Ereignis)
+        if (empty($cfg['notify']['ereignis'])) { $gem['ereignisse'] = array(); }
+        $gem['still'] = array_values(array_intersect($gem['still'], array_merge(array('fehler', 'material'), $gem['ereignisse'])));
+        $gem['seit'] = array_intersect_key($gem['seit'], array_flip(array_merge(array('fehler'), $gem['ereignisse'])));
         /* 1.1.30 (SR-3): je offenes Ereignis. Bis 1.1.29 zaehlte nur das letzte der Liste, die anderen kamen erst, wenn es
          * quittiert war. Ein Zustand der Vorfassung (Zwischenspeicher) kennt evoffen nicht. */
         // 1.1.38: -1 heisst "mehr offene Ereignisse als der Feldbereich" (ro_feld_messwert()); gemeldet wird trotzdem.
+        $ev_lage = array();     // je Ereignisart: 2 neu, 1 gemeldet und noch offen, 0 auf keinem Weg gemeldet
+        $ev_saetze = array();
         if (!empty($cfg['notify']['ereignis']) && ($st['event'] > 0 || ((int) $st['event'] === -1 && !empty($st['evoffen'])))) {
             $ev_offen = isset($st['evoffen']) && is_array($st['evoffen']) ? $st['evoffen']
                       : array(array('id' => (string) $st['evid'], 'typ' => (int) $st['evtyp']));
-            $ev_saetze = array();
             foreach ($ev_offen as $ev) {
-                if ((int) $ev['typ'] <= 0) { continue; }
-                $evm = ro_tmpdir() . '/evm_' . $n . '_' . substr(md5((string) $ev['id'] . '|' . $ev['typ']), 0, 12);
-                if (!is_file($evm)) {
-                    @file_put_contents($evm, '1');
-                    $ev_saetze[] = sprintf(ro_t('MELDUNG.EREIGNIS'), $st['name'], ro_event_text($ev['typ']));
+                $t = (int) $ev['typ'];
+                if ($t <= 0) { continue; }
+                $k = ro_ereignis_kennung($ev);
+                $da = in_array($k, $gem['ereignisse'], true);
+                if (!$da) { $gem['seit'][$k] = time(); }
+                $seit = isset($gem['seit'][$k]) ? $gem['seit'][$k] : 0;     // 0: noch die Vorfassung hat es gemeldet, ihr Schluessel nennt keine Art
+                $nach = $offen('ereignis', $k, 'ereignis|' . $n . ($seit > 0 ? '|' . $t : ''), $da ? 1 : 2, $seit);
+                $satz = sprintf(ro_t('MELDUNG.EREIGNIS'), $st['name'], ro_event_text($t));
+                if ($da) {
+                    if ($nach && (!isset($ev_lage[$t]) || $ev_lage[$t] !== 2)) { $ro_legen[] = array('schluessel' => 'ereignis|' . $n . '|' . $t, 'text' => $satz); $ev_lage[$t] = 2; }
+                    $ev_lage += array($t => in_array($k, $gem['still'], true) ? 0 : 1);
+                    continue;
                 }
+                $gem['ereignisse'][] = $k;
+                $ev_lage[$t] = 2;
+                $ev_saetze[$t] = $satz;
             }
             if ($ev_saetze) { $meldungen['ereignis'] = implode(' ', $ev_saetze); }
         }
-        // Verbrauchsmaterial (hoechstens einmal taeglich)
-        if (!empty($cfg['notify']['material']) && $st['material_warn']) {
-            $mf = ro_tmpdir() . '/mat_' . $n . '_' . date('Ymd');
-            if (!is_file($mf)) {
-                @file_put_contents($mf, '1');
-                $teile = ro_material_faellig($st, $cfg);
-                if ($teile) {
-                    $meldungen['material'] = sprintf(ro_t('MELDUNG.WARTUNG'), $st['name'], implode(', ', $teile));
-                }
-            }
+        for ($t = 1; $t <= 8 && !empty($st['evlesbar']); $t++) {
+            $weg = ro_meld_nachholen('ereignis|' . $n . '|' . $t, isset($ev_lage[$t]) ? $ev_lage[$t] : 0, time());
+            if ($weg !== '') { $ro_legen[] = array('schluessel' => 'ereignis|' . $n . '|' . $t, 'text' => sprintf(ro_t('MELDUNG.EREIGNIS'), $st['name'], ro_event_text($t)), 'weg' => $weg); }
         }
+        // Verbrauchsmaterial (hoechstens einmal taeglich)
+        if (empty($cfg['notify']['material'])) { $gem['material'] = ''; }
+        elseif ($st['material_warn']) {
+            $nach = $nachtrag('material', $gem['material'] !== date('Ymd') ? 2 : 1, strtotime(date('Y-m-d')));
+            $teile = $nach !== null || $gem['material'] !== date('Ymd') ? ro_material_faellig($st, $cfg) : array();
+            $satz = $teile ? sprintf(ro_t('MELDUNG.WARTUNG'), $st['name'], implode(', ', $teile)) : '';
+            if ($teile && $gem['material'] !== date('Ymd')) { $meldungen['material'] = $satz; }
+            elseif ($teile) { $ro_legen[] = array('schluessel' => 'material|' . $n, 'text' => $satz) + $nach; }
+            $gem['material'] = date('Ymd');
+        }
+        ro_gemeldet_schreiben($n, $gem, $gem_alt);
         /* Nachbau 27.10.: ohne neuen Anlass eine Fehlermeldung, die nicht mehr gilt, abloesen (ro_meldung_abloesen()). */
         if (!$meldungen) { ro_meldung_abloesen($n, $st); }
         if ($meldungen) {
@@ -3680,24 +3759,20 @@ function ro_events_check($zustaende = null) {
             /* Saugroboter-k1 (1.1.15, Entscheidung Nr. 18): der Satz ist zugleich der Ansagetext
              * (Gruss davor) - ins Protokoll kommen nur die Anlaesse und seine Laenge. */
             ro_log('Meldung: ' . implode(', ', array_keys($meldungen)) . ' (' . ansage_zeichen($text) . ' Zeichen)');
-            if (!empty($cfg['notify']['audio']) || ro_meld_aktiv($cfg)) {     // 1.1.46: auch fuer die Meldung an SignalBot
-                /* 1.1.27: je Anlass ein Eintrag (Sperre je Anlass und Roboter, Nachtruhe aus dem Stamm), der Gruss vor dem ersten. Gesprochen wird in einem eigenen Vorgang. */
-                $ro_legen = array();
-                foreach ($meldungen as $ro_ma => $ro_mt) {
-                    $ro_legen[] = array('schluessel' => $ro_ma . '|' . $n, 'text' => ($ro_legen ? '' : ro_t('MELDUNG.GRUSS') . ' ') . $ro_mt);
+            /* Je Anlass ein Eintrag, bei Ereignissen je Art: sonst fiele ein Ereignis anderer Art in die Sperre des vorigen. */
+            foreach ($meldungen as $ro_ma => $ro_mt) {
+                foreach ($ro_ma === 'ereignis' ? $ev_saetze : array($ro_mt) as $t => $satz) {
+                    $k = $ro_ma . '|' . $n . ($ro_ma === 'ereignis' ? '|' . $t : '');
+                    if (!in_array($k, array_column($ro_legen, 'schluessel'), true)) { $ro_legen[] = array('schluessel' => $k, 'text' => $satz); }
                 }
-                ro_ansage_token_pflegen($cfg);
-                ro_ansage_legen($ro_legen);
             }
         }
+        if ($ro_legen && (!empty($cfg['notify']['audio']) || ro_meld_aktiv($cfg))) {     // 1.1.46: auch fuer die Meldung an SignalBot
+            $ro_legen[0]['text'] = ro_t('MELDUNG.GRUSS') . ' ' . $ro_legen[0]['text'];
+            ro_ansage_token_pflegen($cfg);
+            ro_ansage_legen($ro_legen);
+        }
         ro_write_json($f, array('code' => $st['code'], 'ts' => time(), 'lief' => ro_lief_danach(ro_reinigung_lief($prev), $st['code'])));
-    }
-    foreach (glob(ro_tmpdir() . '/mat_*') ?: array() as $g) {
-        if (substr(basename($g), -8) !== date('Ymd')) { @unlink($g); }
-    }
-    // Ereignismerker nach einer Woche wegraeumen.
-    foreach (glob(ro_tmpdir() . '/evm_*') ?: array() as $g) {
-        if (time() - filemtime($g) > 604800) { @unlink($g); }
     }
 }
 
@@ -6714,16 +6789,24 @@ function ro_wechsel_verwerfen($vorher, $nachher)
     $alt = ro_robots_aus($vorher);
     $neu = ro_robots_aus($nachher);
     $weg = array();
+    $stand = array();
+    foreach ($alt as $n => $r) { $stand[ro_gemessen_adresse($r)] = json_encode(ro_gemeldet_lesen($n)); }
     foreach ($alt as $n => $r) {
         if (isset($neu[$n]) && ro_gemessen_adresse($neu[$n]) === ro_gemessen_adresse($r)) { continue; }
         $weg[] = $n;
         foreach (array('state_%d.json', 'gemessen_%d.json', 'segments_%d.json', 'caps_%d.json', 'info_%d.json',
                        'dnd_%d.json', 'stumm_%d', 'mqtt_gesendet_%d.json', 'miot_diag_%d.json', 'miot_modell_%d.json',
                        // Nachbau 27.10.: die Meldung gehoerte zum alten Roboter dieser Nummer
-                       'anntext_%d', 'annteile_%d.json', 'ann_%d') as $m) {
+                       'anntext_%d', 'annteile_%d.json', 'ann_%d', 'ev_%d.json') as $m) {
             @unlink(ro_tmpdir() . '/' . sprintf($m, $n));
         }
     }
+    foreach ($alt + $neu as $n => $r) {     // was gemeldet ist, geht mit dem Roboter an seine neue Nummer
+        $adr = isset($neu[$n]) ? ro_gemessen_adresse($neu[$n]) : '';
+        if (isset($alt[$n]) && $adr === ro_gemessen_adresse($alt[$n])) { continue; }
+        meld_merker_schreiben(ro_gemeldet_datei($n), isset($stand[$adr]) ? $stand[$adr] : '');
+    }
+    meld_umziehen(array_map('ro_gemessen_adresse', $alt), array_map('ro_gemessen_adresse', $neu), ro_ansage_k());
     return $weg;
 }
 
@@ -7455,8 +7538,7 @@ function ro_auto_merker_datei($n)
  *  Starts), grund (letzter Wartegrund). */
 function ro_auto_merker($n)
 {
-    $f = ro_auto_merker_datei($n);
-    $m = is_file($f) ? json_decode((string) @file_get_contents($f), true) : null;
+    $m = json_decode(meld_merker_lesen(ro_auto_merker_datei($n)), true);
     return ro_auto_merker_form(is_array($m) ? $m : array());
 }
 
@@ -7653,7 +7735,7 @@ function ro_auto_lauf(array $zustaende, $jetzt = null)
         if (!$ein && empty($m['lauf'])) {
             if (is_file(ro_auto_merker_datei($n)) && $m['grund'] !== 'AUS') {
                 $m['grund'] = 'AUS';
-                ro_write_json(ro_auto_merker_datei($n), $m, 0644);
+                meld_merker_schreiben(ro_auto_merker_datei($n), (string) json_encode($m));
             }
             continue;
         }
@@ -7682,7 +7764,7 @@ function ro_auto_lauf(array $zustaende, $jetzt = null)
         } elseif (in_array($e['grund'], array('HEIM_AUFGEGEBEN', 'START_AUFGEGEBEN'), true)) {
             ro_log_if_changed('auto_' . $n, date('d.m.', $jetzt) . ' ' . $r['name'] . ' - ' . ro_auto_grund_text($e['grund'], $e['zahl']));
         }
-        ro_write_json(ro_auto_merker_datei($n), $m, 0644);
+        meld_merker_schreiben(ro_auto_merker_datei($n), (string) json_encode($m));
         $aus[$n] = $e;
     }
     return $aus;
@@ -7808,7 +7890,8 @@ function ro_ansage_anlass_sprache($a, $cfg = null)
 {
     if ($cfg === null) { $cfg = ro_config(); }
     return in_array((string) $a, array('fertig', 'fehler', 'material', 'ereignis', 'automatik'), true) && is_array($cfg)
-        && isset($cfg['notify']) && is_array($cfg['notify']) && !empty($cfg['notify']['audio']);
+        && isset($cfg['notify']) && is_array($cfg['notify']) && !empty($cfg['notify']['audio'])
+        && ansage_hoerbar(ro_tts($cfg), ro_ansage_regeln($cfg), ro_ansage_k());
 }
 
 /** Der wirksame Block 'meldung' fuer den Betrieb (ungueltig gespeichert gilt als aus und wird im Formular genannt). */
@@ -7857,6 +7940,19 @@ function ro_meld_nur_ansage(array $l, $cfg = null)
         $aus[] = $e;
     }
     return $aus;
+}
+
+/** Fiel eine Stoerung in die Sperre und haelt sie an: die Wege, auf denen sie jetzt noch einmal zu legen ist (meld_nachholen()). */
+function ro_meld_nachholen($s, $stand, $jetzt)
+{
+    if (!function_exists('meld_nachholen')) { return ''; }
+    $d = ro_datadir();
+    return meld_nachholen($s, $stand, $jetzt, $d, function () use ($d, $s) {
+        $c = ro_config();
+        $a = strtok($s, '|');
+        return array('block' => ro_meld_block($c), 'm' => ro_meld_block($c)['sperre_min'], 'a' => ro_ansage_regeln($c)['sperre_min'], 'ordner' => $d,
+            'ansage' => ro_ansage_anlass_sprache($a, $c));
+    });
 }
 
 /** Die Eintraege an SignalBot melden. Protokoll: eine Zeile, wenn gesendet oder gescheitert (nie der Text). */

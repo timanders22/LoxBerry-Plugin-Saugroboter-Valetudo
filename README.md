@@ -1,6 +1,6 @@
 # LoxBerry-Plugin: Saugroboter (Valetudo)
 
-Version 1.1.50 · LoxBerry ab 3.0 · PHP 7.4 und 8.x · am Gerät gemessen mit Valetudo und mit dem Xiaomi T12
+Version 1.1.51 · LoxBerry ab 3.0 · PHP 7.4 und 8.x · am Gerät gemessen mit Valetudo und mit dem Xiaomi T12
 
 Bindet Saugroboter an Loxone an – **mit der cloudfreien Firmware Valetudo** oder **als Xiaomi-Saugroboter direkt
 über miIO** (ohne Valetudo, im Heimnetz, ohne Cloud im Betrieb). **Bis zu fünf Roboter**, beide Arten gemischt.
@@ -17,6 +17,19 @@ Die Werte gehen per MQTT an das MQTT-Gateway (Virtuelle Eingänge), Befehle übe
 ab Werk aus). Der bisherige Weg mit einfachen GET-Aufrufen und Aktionstoken bleibt für bestehende Anlagen.
 
 Kompatibel mit LoxBerry 3.x und **LoxBerry 4** (reines PHP, PHP 7.4 und 8.x).
+
+## Neu in 1.1.51
+
+- **Behoben – alte Meldungen nach einem Neustart:** Steht ein Roboter mit einer Störung, ist ein Ereignis von Valetudo noch nicht quittiert oder kam die Wartungserinnerung heute schon, meldete das Plugin dasselbe nach jedem Neustart des LoxBerry noch einmal. Es merkt sich jetzt dauerhaft, was es gemeldet hat; der Merker übersteht Neustart und Aktualisierung.
+- **Behoben – offene Ereignisse jede Woche neu:** Ein nicht quittiertes Ereignis von Valetudo kam nach sieben Tagen erneut. Jetzt wird jedes Ereignis genau einmal gemeldet, solange es offen ist.
+- Eine neue Störung, ein neues Ereignis und die tägliche Wartungserinnerung kommen wie bisher sofort.
+- Auch wenn sich im Datenordner des Plugins nichts speichern lässt, etwa weil die Speicherkarte voll ist, kommt jede Meldung nur einmal. Ein Hinweis darauf steht im Protokoll.
+- **Ansagen und SignalBot:** Steht dieselbe Meldung mehrfach in der Warteliste, geht sie nur einmal hinaus. Was während einer laufenden Ansage dazukommt, geht gleich danach hinaus und bleibt nicht liegen. Tritt dieselbe Störung nach einer Entwarnung bald wieder ein und hält an, kommt die zweite Meldung, sobald die eingestellte Sperre („Dieselbe Meldung frühestens wieder nach“) vorbei ist; bisher blieb sie aus. Wird eine Meldung eingeschaltet, während die Störung schon besteht, kommt sie nach der üblichen Wartezeit einmal; bisher blieb sie aus. Wer die Ansage ausschaltet, während eine Meldung noch auf das Ende der Sperre wartet, bekommt sie über SignalBot, sofern das eingeschaltet ist.
+- **Behoben – Ereignisse verschiedener Art:** Kam kurz nach einem Ereignis von Valetudo ein anderes, etwa nach „Staubbehälter voll“ „Wischmodul prüfen“, fiel es in die Sperre des ersten und wurde weder angesagt noch an SignalBot gemeldet. Die Sperre gilt jetzt je Art des Ereignisses.
+- **Automatik „Saugen, wenn alle weg sind“:** Lässt sich im Datenordner nichts speichern, etwa weil die Speicherkarte voll ist, startet sie trotzdem nur einmal am Tag und hört nach drei abgewiesenen Versuchen auf.
+- **Healthcheck bei voller oder gesperrter Speicherkarte:** Lassen sich Daten- oder Konfigurationsordner des Plugins nicht beschreiben, nennt der Healthcheck das jetzt als Warnung.
+- **SignalBot ohne Broker:** Ist der MQTT-Broker gerade nicht erreichbar, holt das Plugin die Meldung einer anhaltenden Störung nach, ebenso ein offenes Ereignis und die Wartungserinnerung, sobald er wieder da ist. Bisher ging sie verloren.
+- **Roboter mit neuer Nummer:** Bekommt ein Roboter eine andere Nummer, weil darüber ein Eintrag entfernt oder eingefügt wurde, geht seine Meldung mit: Sie kommt nicht noch einmal, und eine noch wartende geht nicht verloren.
 
 ## Neu in 1.1.50
 
